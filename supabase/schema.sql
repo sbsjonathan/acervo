@@ -354,7 +354,7 @@ begin
   select array_agg(storage_path order by storage_path) into actual_paths
     from public.catalog_images where id = p_image_id or parent_id = p_image_id;
   if actual_paths is distinct from array(select path from unnest(p_expected_paths) as path order by path) then
-    raise exception using errcode = '40001', message = 'image_changed';
+    raise exception using errcode = 'PT409', message = 'image_changed';
   end if;
   insert into public.catalog_image_archive (id, deleted_with, image)
     select i.id, p_image_id, to_jsonb(i) - 'cover_id' from public.catalog_images as i

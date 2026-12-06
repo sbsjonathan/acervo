@@ -376,7 +376,9 @@ async function archiveImage(supabase, data) {
   if (response?.ok) return json({ id }, 200);
   const error = await response?.json().catch(() => null);
   if (error?.code === 'P0002') return missingImage();
-  if (error?.code === '40001') return json({ code: 'image_changed', error: 'O álbum mudou. Confira as fotos antes de arquivar.' }, 409);
+  if (error?.code === 'PT409' || error?.code === '40001') {
+    return json({ code: 'image_changed', error: 'O álbum mudou. Confira as fotos antes de arquivar.' }, 409);
+  }
   if (error?.code === '42501') return json({ error: 'Esta foto não está disponível para arquivamento.' }, 403);
   return json({ error: 'Não foi possível arquivar a foto. Tente novamente.' }, 502);
 }
