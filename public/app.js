@@ -463,6 +463,33 @@ function describeArchive(image) {
   return { description, paths: photos.map(photo => photo.storagePath) };
 }
 
+async function reconcileAlbum(source, slot, previousRootId) {
+  const before = new Map();
+  for (const image of state.images.values()) {
+    if (image.slot === slot || (previousRootId && image.parentId === previousRootId)) before.set(image.id, { ...image });
+  }
+  const rows = await source.listImages();
+  const root = rows.find(row => row.slot === slot);
+  const current = root ? rows.filter(row => row.id === root.id || row.parentId === root.id) : [];
+  const surviving = new Set(current.map(row => row.id));
+  for (const id of before.keys()) {
+    if (!surviving.has(id)) state.images.delete(id);
+  }
+  if (state.albums.get(slot)?.id === previousRootId) state.albums.delete(slot);
+  for (const row of current) {
+    const image = state.images.get(row.id) ?? row;
+    // Open viewers and pending edits share this object, including after a conflict.
+    const snapshot = before.get(row.id);
+    for (const field of Object.keys(row)) {
+      if (field === 'parentId' || field === 'slot' || (snapshot && image[field] === snapshot[field])) {
+        image[field] = row[field];
+      }
+    }
+    rememberImage(image);
+  }
+  return state.albums.get(slot) ?? null;
+}
+
 async function archivePhoto(image, paths) {
   const slot = availableDeletionSlot(image);
   const source = state.source;
@@ -479,8 +506,15 @@ async function archivePhoto(image, paths) {
     return image.parentId ? 'Foto arquivada.' : 'Álbum arquivado.';
   } catch (error) {
     if (error.code === 'image_changed' || error.status === 404) {
-      await connectCatalog();
-      variations.refresh();
+      const previousRoot = state.albums.get(slot);
+      try {
+        const root = await reconcileAlbum(source, slot, previousRoot?.id);
+        if (previousRoot && previousRoot.id !== root?.id) variations.afterDelete(previousRoot.id, root);
+        else variations.refresh();
+        renderAlbum(slot);
+      } catch {
+        throw new Error('O álbum mudou. Confira a conexão e reabra o Acervo para ver as fotos atuais.');
+      }
       error.dismissViewer = true;
     }
     throw error;
@@ -529,17 +563,11 @@ async function applyDeletion(source, result, storagePath, originalPaths) {
     // The original promotion may itself have been deleted since the first request.
     // Reconcile this slot with the live catalog before using a cached thumbnail.
     try {
-      const rows = await source.listImages();
-      promoted = rows.find(row => row.slot === slot) ?? null;
-      for (const child of state.images.values()) {
-        if (child.parentId === deletedId) state.images.delete(child.id);
-      }
-      if (promoted) {
-        rememberImage(promoted);
-        for (const row of rows) if (row.parentId === promoted.id) rememberImage(row);
-      }
+      promoted = await reconcileAlbum(source, slot, deletedId);
     } catch {
-      void connectCatalog();
+      variations.afterDelete(deletedId, null);
+      renderAlbum(slot);
+      return 'Foto apagada. Reabra o Acervo para atualizar as fotos deste álbum.';
     }
   }
   variations.afterDelete(deletedId, promoted);
