@@ -166,14 +166,18 @@ function validateImageFile(file) {
   }
 }
 
-export function normalizeReplacement({ id, expectedStoragePath, clientUploadId, file }) {
-  validateImageFile(file);
+export function normalizeImageVersion({ id, expectedStoragePath }) {
   const imageId = normalizeUuid(id);
   const pathPattern = new RegExp(`^token/${imageId}(?:/${UUID_PATTERN}-[0-9a-f]{64})?\\.(?:${IMAGE_SUFFIXES})$`);
   if (typeof expectedStoragePath !== 'string' || !pathPattern.test(expectedStoragePath)) {
     throw new Error('O arquivo atual da foto é inválido. Atualize o catálogo e tente novamente.');
   }
-  return { id: imageId, expectedStoragePath, clientUploadId: normalizeUuid(clientUploadId), file };
+  return { id: imageId, expectedStoragePath };
+}
+
+export function normalizeReplacement({ id, expectedStoragePath, clientUploadId, file }) {
+  validateImageFile(file);
+  return { ...normalizeImageVersion({ id, expectedStoragePath }), clientUploadId: normalizeUuid(clientUploadId), file };
 }
 
 export function normalizeImage({ file, title, author, category, description, tags, slot, parentId, clientUploadId }) {
@@ -257,7 +261,7 @@ export function createCatalogConnection(config) {
     }
   }
 
-  async function saveImage(method, body, headers = {}, imageId) {
+  async function saveImage(method, body, headers = {}, imageId, resultIdField = 'id') {
     let response;
     try {
       response = await fetch(`${url}/functions/v1/acervo-images`, {
@@ -267,20 +271,22 @@ export function createCatalogConnection(config) {
         redirect: 'error',
       });
     } catch (cause) {
-      const message = method === 'DELETE'
-        ? 'Não foi possível confirmar a exclusão. Confira a conexão e se o serviço de exclusão já está ativo.'
-        : 'Não foi possível acessar o serviço do catálogo.';
-      throw new Error(message, { cause });
+      throw new Error(method === 'DELETE'
+        ? 'Não foi possível confirmar a alteração. Confira a conexão e tente novamente.'
+        : 'Não foi possível acessar o serviço do catálogo.', { cause });
     }
 
     const image = await response.json().catch(() => null);
-    if (!response.ok || !image?.id) {
-      const unsupported = method === 'DELETE' && response.status === 405;
-      const error = new Error(unsupported ? 'A exclusão ainda não está disponível neste acervo.'
+    const resultId = image?.[resultIdField];
+    const validResult = imageId ? resultId === imageId : Boolean(resultId);
+    if (!response.ok || !validResult) {
+      const error = new Error(method === 'DELETE' && response.status === 405
+        ? 'Esta ação ainda não está disponível neste acervo.'
         : image?.error || 'O serviço do catálogo não está disponível.');
       error.status = response.status;
       error.code = image?.code;
-      if (response.status === 409 && error.code === 'replacement_conflict' && image?.currentImage?.id === imageId && imageId) {
+      const conflict = error.code === 'replacement_conflict' || error.code === 'deletion_conflict';
+      if (response.status === 409 && conflict && imageId && image?.currentImage?.id === imageId) {
         error.currentImage = image.currentImage;
       }
       throw error;
@@ -327,10 +333,24 @@ export function createCatalogConnection(config) {
     return saveImage('PUT', form, {}, replacement.id);
   }
 
-  async function deleteImage(id, expectedPaths) {
-    const body = JSON.stringify({ id: normalizeUuid(id), expectedPaths, supabaseUrl: url });
-    return saveImage('DELETE', body, { 'Content-Type': 'application/json' });
+  async function deleteImage(selection, expectedPaths) {
+    // Older gallery versions call deleteImage(id, paths) to archive the confirmed selection.
+    if (typeof selection === 'string') return archiveImage(selection, expectedPaths);
+    const { image, cleanupOnly = false } = selection;
+    const target = normalizeImageVersion({ id: image?.id, expectedStoragePath: image?.storagePath });
+    const body = JSON.stringify({ ...target, supabaseUrl: url, ...(cleanupOnly ? { cleanupOnly: true } : {}) });
+    return saveImage('DELETE', body, { 'Content-Type': 'application/json' }, target.id, 'deletedId');
   }
 
-  return { listImages, uploadImage, updateImageMetadata, importFavorite, replaceImage, deleteImage };
+  async function archiveImage(id, expectedPaths) {
+    const imageId = normalizeUuid(id);
+    if (!Array.isArray(expectedPaths) || !expectedPaths.length ||
+        !expectedPaths.every(path => typeof path === 'string' && path.length > 0 && path.length <= 200)) {
+      throw new Error('Seleção de fotos inválida.');
+    }
+    const body = JSON.stringify({ id: imageId, expectedPaths, supabaseUrl: url });
+    return saveImage('DELETE', body, { 'Content-Type': 'application/json' }, imageId);
+  }
+
+  return { listImages, uploadImage, updateImageMetadata, importFavorite, replaceImage, deleteImage, archiveImage };
 }

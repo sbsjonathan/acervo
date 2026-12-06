@@ -62,14 +62,6 @@ begin
       (parent_id is null or slot is null) and (client_upload_id is null or parent_id is not null)
     );
   end if;
-  if not exists (
-    select 1 from pg_constraint
-    where conrelid = 'public.catalog_images'::regclass and conname = 'catalog_images_parent_id_fkey'
-  ) then
-    alter table public.catalog_images
-      add constraint catalog_images_parent_id_fkey foreign key (parent_id)
-      references public.catalog_images (cover_id) on delete cascade;
-  end if;
 end
 $$;
 
@@ -192,6 +184,145 @@ revoke all on function public.replace_catalog_image(uuid, text, text, integer, i
 grant execute on function public.replace_catalog_image(uuid, text, text, integer, integer, text, integer)
   to service_role;
 
+do $$
+begin
+  if exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.catalog_images'::regclass
+      and conname = 'catalog_images_parent_id_fkey'
+      and (not condeferrable or confupdtype <> 'a' or confdeltype <> 'a')
+  ) then
+    alter table public.catalog_images drop constraint catalog_images_parent_id_fkey;
+  end if;
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.catalog_images'::regclass and conname = 'catalog_images_parent_id_fkey'
+  ) then
+    alter table public.catalog_images
+      add constraint catalog_images_parent_id_fkey foreign key (parent_id)
+      references public.catalog_images (cover_id) deferrable initially immediate;
+  end if;
+end
+$$;
+
+create table if not exists public.catalog_image_deletions (
+  image_id uuid primary key,
+  storage_path text not null,
+  album_slot integer not null,
+  promoted_id uuid,
+  client_upload_id uuid,
+  promoted_upload_id uuid,
+  storage_cleaned boolean not null default false
+);
+
+alter table public.catalog_image_deletions enable row level security;
+revoke all on table public.catalog_image_deletions from public, anon, authenticated, service_role;
+revoke delete on table public.catalog_images from service_role;
+
+create or replace function public.reject_retired_catalog_upload()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if exists (
+    select 1 from public.catalog_image_deletions as discarded
+    where new.client_upload_id in (discarded.client_upload_id, discarded.promoted_upload_id)
+  ) then
+    raise exception 'Esta variação já foi movida ou excluída.' using errcode = 'PT410';
+  end if;
+  return null;
+end;
+$$;
+
+revoke all on function public.reject_retired_catalog_upload() from public, anon, authenticated, service_role;
+drop trigger if exists reject_retired_catalog_upload on public.catalog_images;
+create trigger reject_retired_catalog_upload
+  after insert on public.catalog_images for each row
+  when (new.client_upload_id is not null)
+  execute function public.reject_retired_catalog_upload();
+
+create or replace function public.delete_catalog_image(
+  p_image_id uuid,
+  p_expected_path text,
+  p_cleanup_only boolean default false,
+  p_mark_cleaned boolean default false
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  target public.catalog_images%rowtype;
+  receipt public.catalog_image_deletions%rowtype;
+  promoted uuid;
+  promoted_upload uuid;
+  promoted_image jsonb;
+  album integer;
+begin
+  if not p_cleanup_only then
+    select * into target from public.catalog_images as photo where photo.id = p_image_id for update;
+  end if;
+
+  if target.id is not null then
+    if target.owner_id is not null or (target.slot is null and target.parent_id is null) then
+      return jsonb_build_object('outcome', 'forbidden');
+    end if;
+    if target.storage_path is distinct from p_expected_path then
+      return jsonb_build_object('outcome', 'conflict', 'currentImage', to_jsonb(target));
+    end if;
+
+    album := target.slot;
+    if album is null then
+      select photo.slot into strict album from public.catalog_images as photo where photo.cover_id = target.parent_id;
+    else
+      select variation.id, variation.client_upload_id into promoted, promoted_upload
+      from public.catalog_images as variation
+      where variation.parent_id = target.id
+      order by variation.created_at, variation.id
+      limit 1 for update;
+
+      if promoted is not null then
+        -- Move the cover key after freeing the unique slot, then attach the surviving variations.
+        set constraints public.catalog_images_parent_id_fkey deferred;
+        update public.catalog_images set slot = null where id = target.id;
+        update public.catalog_images set slot = album, parent_id = null, client_upload_id = null where id = promoted;
+        update public.catalog_images set parent_id = promoted where parent_id = target.id;
+        set constraints public.catalog_images_parent_id_fkey immediate;
+      end if;
+    end if;
+
+    delete from public.catalog_images where id = target.id;
+    insert into public.catalog_image_deletions (image_id, storage_path, album_slot, promoted_id, client_upload_id, promoted_upload_id)
+    values (target.id, target.storage_path, album, promoted, target.client_upload_id, promoted_upload)
+    returning * into receipt;
+  else
+    if p_cleanup_only and p_mark_cleaned then
+      update public.catalog_image_deletions as discarded set storage_cleaned = true
+      where discarded.image_id = p_image_id and discarded.storage_path = p_expected_path
+      returning * into receipt;
+    else
+      select * into receipt from public.catalog_image_deletions as discarded
+      where discarded.image_id = p_image_id and discarded.storage_path = p_expected_path;
+    end if;
+    if not found then return jsonb_build_object('outcome', 'missing'); end if;
+  end if;
+
+  select to_jsonb(photo) into promoted_image from public.catalog_images as photo
+  where photo.id = receipt.promoted_id and photo.slot = receipt.album_slot;
+  return jsonb_build_object(
+    'outcome', 'deleted', 'deletedId', receipt.image_id, 'storagePath', receipt.storage_path,
+    'slot', receipt.album_slot, 'promotedId', receipt.promoted_id, 'promotedImage', promoted_image,
+    'storageCleaned', receipt.storage_cleaned
+  );
+end;
+$$;
+
+revoke all on function public.delete_catalog_image(uuid, text, boolean, boolean) from public, anon, authenticated;
+grant execute on function public.delete_catalog_image(uuid, text, boolean, boolean) to service_role;
+
 -- Keep originals for recovery while returning the numbered slot to the catalog.
 create table if not exists public.catalog_image_archive (
   id uuid primary key,
@@ -228,6 +359,7 @@ begin
   insert into public.catalog_image_archive (id, deleted_with, image)
     select i.id, p_image_id, to_jsonb(i) - 'cover_id' from public.catalog_images as i
       where i.id = p_image_id or i.parent_id = p_image_id;
+  delete from public.catalog_images where parent_id = p_image_id;
   delete from public.catalog_images where id = p_image_id;
 end;
 $$;

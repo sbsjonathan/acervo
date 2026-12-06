@@ -1,13 +1,15 @@
 import {
   BUCKET, TABLE, SLOT_COUNT, IMAGE_TYPES, MAX_IMAGE_BYTES,
   isMissingCatalogColumn, jwtRole, supabaseOrigin, normalizeImage, normalizeImageTarget,
-  normalizeMetadataPatch, normalizeReplacement, toImage,
+  normalizeImageVersion, normalizeMetadataPatch, normalizeReplacement, toImage,
 } from '../public/supabase.js';
 
 const MAX_REQUEST_BYTES = MAX_IMAGE_BYTES + 32 * 1024;
 const MAX_METADATA_BYTES = 4096;
 const TABLE_PATH = `/rest/v1/${TABLE}`;
 const REPLACE_PATH = '/rest/v1/rpc/replace_catalog_image';
+const DELETE_PATH = '/rest/v1/rpc/delete_catalog_image';
+const ARCHIVE_PATH = '/rest/v1/rpc/archive_catalog_image';
 
 function json(data, status) {
   return Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } });
@@ -208,6 +210,9 @@ async function saveImage(supabase, { file, ...metadata }) {
   const schemaError = catalogSchemaError(result);
   if (schemaError) return schemaError;
   if (parent_id && result?.code === '23503') return missingCover();
+  if (parent_id && result?.code === 'PT410') {
+    return json({ code: 'upload_retired', error: 'Esta variação já foi movida ou excluída.' }, 410);
+  }
   if (!parent_id && result?.code === '23505' &&
       /catalog_images_slot_key|Key \(slot\)/i.test(`${result.message} ${result.details}`)) {
     return occupiedSlot(slot);
@@ -325,6 +330,113 @@ async function replaceImage(request, supabase) {
   return replacementFailure();
 }
 
+async function removeDeletedObject({ request }, path) {
+  const endpoint = `/storage/v1/object/${BUCKET}/${path}`;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const response = await request(endpoint, { method: 'DELETE' }).catch(() => null);
+    if (response?.ok || response?.status === 404) return true;
+    const error = await response?.json().catch(() => null);
+    if (String(error?.statusCode) === '404' || error?.code === 'NoSuchKey') return true;
+  }
+  return false;
+}
+
+async function requestDeletion({ request }, target, cleanupOnly, markCleaned = false) {
+  const options = {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      p_image_id: target.id,
+      p_expected_path: target.expectedStoragePath,
+      p_cleanup_only: cleanupOnly,
+      p_mark_cleaned: markCleaned,
+    }),
+  };
+  let result;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const response = await request(DELETE_PATH, options).catch(() => null);
+    result = await response?.json().catch(() => null);
+    if ((response?.ok && result) || (response?.status >= 400 && response.status < 500)) break;
+  }
+  return result;
+}
+
+async function archiveImage(supabase, data) {
+  const { expectedPaths } = data;
+  if (!Array.isArray(expectedPaths) || !expectedPaths.length ||
+      !expectedPaths.every(path => typeof path === 'string' && path.length <= 200)) {
+    return json({ error: 'Não foi possível identificar as fotos que deseja arquivar.' }, 400);
+  }
+  const { id } = normalizeImageTarget({ id: data.id });
+  const response = await supabase.request(ARCHIVE_PATH, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ p_image_id: id, p_expected_paths: expectedPaths }),
+  }).catch(() => null);
+  if (response?.ok) return json({ id }, 200);
+  const error = await response?.json().catch(() => null);
+  if (error?.code === 'P0002') return missingImage();
+  if (error?.code === '40001') return json({ code: 'image_changed', error: 'O álbum mudou. Confira as fotos antes de arquivar.' }, 409);
+  if (error?.code === '42501') return json({ error: 'Esta foto não está disponível para arquivamento.' }, 403);
+  return json({ error: 'Não foi possível arquivar a foto. Tente novamente.' }, 502);
+}
+
+async function deleteImage(request, supabase) {
+  const contentType = request.headers.get('Content-Type') || '';
+  if (!request.body || !/^application\/json(?:\s*;|$)/i.test(contentType)) {
+    return json({ error: 'Envie os dados da foto em JSON.' }, 400);
+  }
+
+  const limitMessage = 'Os dados para excluir a foto são muito longos.';
+  if (Number(request.headers.get('Content-Length')) > MAX_REQUEST_BYTES) return json({ error: limitMessage }, 413);
+
+  let target;
+  let cleanupOnly;
+  try {
+    const body = await readRequestBody(request.body, MAX_REQUEST_BYTES, limitMessage);
+    const data = JSON.parse(await body.text());
+    if (supabaseOrigin(data?.supabaseUrl) !== supabase.url) {
+      return json({ error: 'Para excluir, conecte o catálogo ao projeto Supabase configurado no servidor.' }, 409);
+    }
+    if (Object.hasOwn(data, 'expectedPaths')) {
+      if (Object.hasOwn(data, 'expectedStoragePath') || Object.hasOwn(data, 'cleanupOnly')) {
+        return json({ error: 'A solicitação contém operações diferentes sobre a foto.' }, 400);
+      }
+      return await archiveImage(supabase, data);
+    }
+    if (body.size > MAX_METADATA_BYTES) return json({ error: limitMessage }, 413);
+    target = normalizeImageVersion(data);
+    cleanupOnly = data.cleanupOnly === true;
+  } catch (error) {
+    return json({ error: error instanceof SyntaxError ? 'Não foi possível ler os dados da exclusão.' : error.message }, 400);
+  }
+
+  const result = await requestDeletion(supabase, target, cleanupOnly);
+  if (result?.outcome === 'missing') return missingImage();
+  if (result?.outcome === 'forbidden') return json({ error: 'Esta foto não pode ser excluída neste catálogo.' }, 403);
+  if (result?.outcome === 'conflict' && result.currentImage?.id === target.id) {
+    return json({
+      code: 'deletion_conflict',
+      error: 'A foto foi substituída em outro envio. Confira a versão atual antes de excluir.',
+      currentImage: toImage(result.currentImage, supabase.url),
+    }, 409);
+  }
+  if (result?.code === 'PGRST202') {
+    return json({ code: 'deletion_schema_missing', error: 'Execute o SQL atualizado para excluir fotos.' }, 503);
+  }
+  if (result?.outcome !== 'deleted' || result.deletedId !== target.id || result.storagePath !== target.expectedStoragePath) {
+    return json({ error: 'Não foi possível confirmar a exclusão no Supabase. Tente novamente.' }, 502);
+  }
+
+  const cleaned = result.storageCleaned === true || await removeDeletedObject(supabase, result.storagePath);
+  if (cleaned && result.storageCleaned !== true) await requestDeletion(supabase, target, true, true);
+  const receipt = { deletedId: result.deletedId, slot: result.slot, promotedId: result.promotedId };
+  if (result.promotedId) {
+    receipt.promotedImage = result.promotedImage?.id === result.promotedId ? toImage(result.promotedImage, supabase.url) : null;
+  }
+  return json(cleaned ? receipt : { ...receipt, cleanupPending: true }, 200);
+}
+
 async function updateMetadata(request, supabase) {
   const contentType = request.headers.get('Content-Type') || '';
   if (!request.body || !/^application\/json(?:\s*;|$)/i.test(contentType)) {
@@ -380,36 +492,6 @@ async function updateMetadata(request, supabase) {
     return json({ error: target.id ? 'A foto não foi encontrada.' : `O álbum ${target.slot} ainda está vazio.` }, 404);
   }
   return json(toImage(rows[0], supabase.url), 200);
-}
-
-async function deleteImage(request, supabase) {
-  if (!request.body || !/^application\/json(?:\s*;|$)/i.test(request.headers.get('Content-Type') || '')) {
-    return json({ error: 'Informe a foto que deseja apagar.' }, 400);
-  }
-  let id, expectedPaths;
-  try {
-    const body = await readRequestBody(request.body, MAX_REQUEST_BYTES, 'A seleção é muito extensa.');
-    const data = JSON.parse(await body.text());
-    if (supabaseOrigin(data.supabaseUrl) !== supabase.url) return json({ error: 'Projeto de destino incorreto.' }, 409);
-    ({ id } = normalizeImageTarget({ id: data.id }));
-    expectedPaths = data.expectedPaths;
-    if (!Array.isArray(expectedPaths) || !expectedPaths.length ||
-        !expectedPaths.every(path => typeof path === 'string' && path.length <= 200)) {
-      throw new Error('Seleção de fotos inválida.');
-    }
-  } catch {
-    return json({ error: 'Não foi possível identificar a foto que deseja apagar.' }, 400);
-  }
-  const result = await supabase.request('/rest/v1/rpc/archive_catalog_image', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ p_image_id: id, p_expected_paths: expectedPaths }),
-  }).catch(() => null);
-  if (result?.ok) return json({ id }, 200);
-  const error = await result?.json().catch(() => null);
-  if (error?.code === 'P0002') return missingImage();
-  if (error?.code === '40001') return json({ code: 'image_changed', error: 'O álbum mudou. Confira as fotos antes de apagar.' }, 409);
-  if (error?.code === '42501') return json({ error: 'Esta foto não está disponível para exclusão.' }, 403);
-  return json({ error: 'Não foi possível apagar a foto. Tente novamente.' }, 502);
 }
 
 export async function handleImageRequest(request, env) {

@@ -389,7 +389,7 @@ svg:not(.symbols) { fill:none; stroke:currentColor; stroke-width:1.65; stroke-li
   overflow:hidden;
   background:#110f0f;
 }
-.detail-dialog[open] { display:grid; grid-template:minmax(0,1fr) auto / minmax(0,1fr); }
+.detail-dialog[open] { display:grid; grid-template:minmax(0,1fr) / minmax(0,1fr); }
 .detail-dialog::backdrop { background:#110f0f; }
 #detail-image { width:100%; height:100%; min-width:0; min-height:0; object-fit:contain; }
 .detail-control {
@@ -403,33 +403,17 @@ svg:not(.symbols) { fill:none; stroke:currentColor; stroke-width:1.65; stroke-li
 .detail-control:hover { background:#161313e8; }
 .detail-control:focus-visible { outline-color:#fff; box-shadow:0 0 0 5px #161313c0; }
 .detail-close { top:var(--detail-top); }
-.photo-actions {
-  display:flex; justify-content:center; gap:4px;
-  margin:8px auto 12px; padding:3px;
-  background:#24201e; border:1px solid #49413b; border-radius:30px;
+.detail-actions-toggle {
+  bottom:var(--detail-bottom);
+  border:0;
+  background:radial-gradient(circle, #161313a6 14px, transparent 15px);
 }
-.photo-action {
-  display:inline-flex; align-items:center; gap:8px; justify-content:center;
-  min-height:44px; padding:0 16px; border:0; border-radius:24px;
-  background:transparent; color:#f4efe8; font:600 .875rem/1 var(--sans, sans-serif);
-  cursor:pointer;
-}
-.photo-action svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.65; stroke-linecap:round; stroke-linejoin:round; }
-.photo-action:is(:hover,:focus-within) { background:#38312d; }
-.photo-action:focus-visible, .replace-action:has(input:focus-visible) { outline:2px solid #f4efe8; outline-offset:1px; }
-.photo-action:disabled, .replace-action:has(input:disabled) { opacity:.55; cursor:wait; }
-.replace-action { position:relative; overflow:hidden; }
-.replace-action input { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:inherit; }
-.delete-dialog { width:min(380px, calc(100% - 32px)); }
-.delete-dialog h2 { margin:0; font:400 2rem/1.1 var(--serif); }
-.delete-dialog p { margin:12px 0 22px; line-height:1.45; }
-.delete-dialog .danger { background:#843c30; color:#fff; border-color:#b46f5d; }
-#delete-error { color:#edbaa9; }
+.detail-actions-toggle:is(:hover, :focus-visible) { background:radial-gradient(circle, #161313df 15px, transparent 16px); }
+.detail-actions-toggle svg { fill:currentColor; stroke:none; }
 .detail-feedback {
   position:absolute;
-  bottom:calc(var(--detail-bottom) + 65px);
-  left:50%;
-  transform:translateX(-50%);
+  bottom:var(--detail-bottom);
+  left:var(--detail-left);
   width:max-content;
   max-width:min(400px, 100% - var(--detail-left) - var(--detail-right) - 56px);
   max-height:calc(3.75em + 16px);
@@ -444,6 +428,85 @@ svg:not(.symbols) { fill:none; stroke:currentColor; stroke-width:1.65; stroke-li
   overflow-wrap:anywhere;
   overscroll-behavior:contain;
 }
+.photo-actions, .delete-confirm {
+  --safe-side:max(10px, env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
+  --safe-top:max(10px, env(safe-area-inset-top, 0px));
+  --safe-bottom:max(10px, env(safe-area-inset-bottom, 0px));
+  position:fixed;
+  max-width:none;
+  max-height:calc(var(--screen-height) - var(--safe-top) - var(--safe-bottom));
+  overflow:auto;
+  overscroll-behavior:contain;
+}
+.photo-actions::backdrop, .delete-confirm::backdrop { background:#0a0909a6; }
+.photo-actions {
+  inset:auto 0 var(--safe-bottom);
+  width:min(400px, 100% - 2 * var(--safe-side));
+  margin:0 auto;
+  padding:0;
+  border:0;
+  border-radius:0;
+  background:transparent;
+  box-shadow:none;
+}
+.photo-actions[open] { display:grid; gap:8px; }
+.photo-action-group, .photo-actions-cancel {
+  border:1px solid #ffffff17;
+  border-radius:14px;
+  background:#242222;
+}
+.photo-action-group { overflow:hidden; }
+.photo-action-group h2 {
+  margin:0;
+  padding:10px 16px;
+  color:#c9bfba;
+  font-size:.875rem;
+  font-weight:650;
+  text-align:center;
+}
+.photo-action {
+  position:relative;
+  display:flex;
+  align-items:center;
+  gap:12px;
+  width:100%;
+  min-height:48px;
+  padding:8px 16px;
+  border:0;
+  background:transparent;
+  color:var(--ink);
+  font-size:1rem;
+  text-align:left;
+  cursor:pointer;
+}
+.photo-action-group .photo-action { border-top:1px solid #ffffff17; }
+.photo-action:hover { background:#302c2a; }
+.photo-action:focus-within, .photo-action:focus-visible { outline:2px solid var(--ink); outline-offset:-3px; }
+#replacement-file { position:absolute; inset:0; width:100%; height:100%; margin:0; opacity:0; cursor:pointer; }
+.photo-action-danger { color:#ffa8a3; }
+.photo-actions-cancel {
+  justify-content:center;
+  border:1px solid #ffffff17;
+  background:#242222;
+  font-weight:650;
+}
+.delete-confirm {
+  inset:var(--safe-top) 0 var(--safe-bottom);
+  width:min(350px, 100% - 2 * var(--safe-side));
+  height:fit-content;
+  margin:auto;
+  padding:20px;
+  background:#242222;
+  text-align:center;
+}
+.delete-confirm h2 { margin:0; font-size:1.125rem; line-height:1.25; }
+.delete-confirm p { margin:10px 0 16px; color:#e1d5cf; font-size:.95rem; overflow-wrap:anywhere; }
+.delete-confirm-actions { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px; }
+.delete-confirm-actions .button { min-height:44px; padding-inline:.45rem; }
+.delete-confirm-button { background:#f2a09a; color:#301b18; }
+.delete-confirm-button:hover { background:#ffb5ac; }
+.delete-confirm[data-action="archive"] .delete-confirm-button { background:var(--brown); color:#301b18; }
+.delete-confirm[data-action="archive"] .delete-confirm-button:hover { background:#ffdbbd; }
 .toast { position:fixed; z-index:1; right:20px; bottom:max(20px, env(safe-area-inset-bottom)); max-width:min(410px,100% - 40px); background:#3e2b23; color:#ffe5d3; border-radius:10px; padding:.8rem 1rem; box-shadow:0 10px 30px #38241e36; }
 
 @media (max-width:957px) {
@@ -499,6 +562,9 @@ svg:not(.symbols) { fill:none; stroke:currentColor; stroke-width:1.65; stroke-li
   .variant-caption { padding:0; }
 }
 @media (orientation:landscape) and (max-height:300px) {
+  .photo-actions[open] { gap:6px; }
+  .photo-action-group h2 { padding-block:4px; line-height:1.2; }
+  .photo-action { min-height:44px; }
   .variations-dialog { padding-block:6px; }
   .variations-dialog[open] { row-gap:4px; }
   .variations-header > div { display:flex; align-items:baseline; gap:10px; }

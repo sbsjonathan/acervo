@@ -1,3 +1,5 @@
+import { createPhotoViewer } from './photo-viewer.js';
+import { scheduleFileCleanup, resumeFileCleanup } from './deletion-cleanup.js';
 import { createCaptionControls, isCustomAuthor } from './captions.js';
 import { createVariations } from './variations.js';
 import { createFlowMotion } from './flow-motion.js';
@@ -13,25 +15,11 @@ const element = (tag, className, content) => {
   if (content) node.textContent = content;
   return node;
 };
-const detail = byId('detail-dialog');
 const slotFile = byId('slot-file');
-const replacementFile = byId('replacement-file');
-const detailPhoto = byId('detail-image');
-const replaceDetail = byId('replace-detail');
-const deleteDetail = byId('delete-detail');
-const deleteDialog = byId('delete-dialog');
-const deleteConfirm = byId('confirm-delete');
-const deleteCancel = byId('cancel-delete');
-const deleteError = byId('delete-error');
-const detailFeedback = byId('detail-feedback');
-let viewedImage = null;
-let feedbackTimer;
-const replacing = new Set();
 const replacementAttempts = new WeakMap();
-let replacementTarget = null;
-let deletionTarget = null;
 const slotAnnouncement = byId('slot-announcement');
 const busySlots = new Set();
+const deletingSlots = new Set();
 const gallery = byId('gallery');
 const viewport = byId('flow-viewport');
 const previousButton = byId('previous-image');
@@ -71,13 +59,19 @@ const captions = createCaptionControls({
     editCustomAuthor(albumMetadata(slot), name => changeCaption(slot, 'author', name));
   },
 });
+const viewer = createPhotoViewer({
+  replacePhoto, deletePhoto, describeDeletion, archivePhoto, describeArchive,
+  report(image, message, failed = false) {
+    if (!variations.notifyImage(image, message, failed)) reportSlot(message);
+  },
+});
 const variations = createVariations({
   getImages: imagesForCover,
   uploadVariation,
   editImage,
   isSaving,
   editCustomAuthor,
-  openPhoto: openDetail,
+  openPhoto: viewer.open,
   report: reportSlot,
 });
 const motion = createFlowMotion(viewport, {
@@ -317,7 +311,7 @@ function createCover(album, slot) {
     if (state.pending || busySlots.has(album)) return;
     const image = state.albums.get(album);
     if (image) {
-      openDetail(image);
+      viewer.open(image);
       return;
     }
     if (!state.source) {
@@ -374,28 +368,6 @@ function updateCover(cover, active) {
   cover.replaceChildren(content, reflection);
 }
 
-function updateDetailAction() {
-  const busy = replacing.has(viewedImage?.id);
-  replacementFile.disabled = deleteDetail.disabled = !viewedImage || !state.source || busy;
-  replaceDetail.textContent = busy ? 'Salvando…' : 'Substituir';
-  replacementFile.setAttribute('aria-busy', String(busy));
-}
-
-function clearDetailFeedback() {
-  clearTimeout(feedbackTimer);
-  detailFeedback.hidden = true;
-  detailFeedback.textContent = '';
-}
-
-function openDetail(image) {
-  viewedImage = image;
-  clearDetailFeedback();
-  updateDetailAction();
-  detailPhoto.alt = image.parentId ? (image.title || 'Variação da capa') : `Foto do álbum ${albumNumber(image.slot)}`;
-  detailPhoto.src = image.src;
-  detail.showModal();
-}
-
 function renderAlbum(album) {
   for (const [slot, cover] of covers) {
     if (Number(cover.dataset.album) === album) updateCover(cover, slot === activeSlot);
@@ -430,55 +402,152 @@ async function refreshTakenSlot(slot, source) {
   }
 }
 
-function applyReplacement(image, saved) {
-  // Caption and favorite edits can finish while a new file is uploading.
+function copyFileDetails(image, saved) {
   for (const field of ['storagePath', 'src', 'width', 'height', 'fileName', 'fileSize']) {
     image[field] = saved[field];
   }
+}
+
+function applyReplacement(image, saved) {
+  copyFileDetails(image, saved);
   if (image.slot) renderAlbum(image.slot);
-  if (detail.open && viewedImage?.id === image.id) detailPhoto.src = image.src;
+  variations.refresh();
 }
 
 async function replacePhoto(image, file) {
   const source = state.source;
-  if (!source || replacing.has(image.id)) return;
-  replacing.add(image.id);
-  updateDetailAction();
-  const root = image.parentId ? state.images.get(image.parentId) : image;
-  const label = image.parentId ? 'Variação' : 'Capa';
-  let message;
-  let failed = false;
+  const photo = await prepareSlotPhoto(file);
+  const key = JSON.stringify([image.storagePath, file.name, file.size, file.lastModified]);
+  let attempt = replacementAttempts.get(image);
+  if (!attempt || attempt.key !== key) {
+    attempt = { key, id: crypto.randomUUID() };
+    replacementAttempts.set(image, attempt);
+  }
   try {
-    const photo = await prepareSlotPhoto(file);
-    const key = JSON.stringify([image.storagePath, file.name, file.size, file.lastModified]);
-    let attempt = replacementAttempts.get(image);
-    if (!attempt || attempt.key !== key) {
-      attempt = { key, id: crypto.randomUUID() };
-      replacementAttempts.set(image, attempt);
-    }
     const saved = await source.replaceImage({ image, file: photo, clientUploadId: attempt.id });
     applyReplacement(image, saved);
     replacementAttempts.delete(image);
-    message = `${label} do álbum ${albumNumber(root.slot)} trocada.`;
+    return 'Foto substituída.';
   } catch (error) {
     if (error.currentImage?.id === image.id) {
       applyReplacement(image, error.currentImage);
       replacementAttempts.delete(image);
     }
-    message = error.message;
-    failed = true;
+    throw error;
+  }
+}
+
+function availableDeletionSlot(image) {
+  const slot = image.slot ?? state.images.get(image.parentId)?.slot;
+  if (!slot || !state.images.has(image.id)) throw new Error('Atualize o catálogo para ver a versão atual deste álbum.');
+  if (deletingSlots.has(slot)) throw new Error('Uma foto deste álbum está sendo apagada. Aguarde um instante.');
+  return slot;
+}
+
+function describeDeletion(image) {
+  availableDeletionSlot(image);
+  if (image.parentId) return 'Esta variação será apagada permanentemente. As outras fotos continuarão no álbum.';
+  if (variations.isUploading(image.id)) throw new Error('Aguarde o envio das variações para apagar esta capa.');
+  return imagesForCover(image.id).length > 1
+    ? 'Esta capa será apagada permanentemente. A primeira variação será a nova capa e as outras fotos continuarão no álbum.'
+    : 'Esta capa será apagada permanentemente e a posição ficará livre para outra foto.';
+}
+
+function describeArchive(image) {
+  const slot = availableDeletionSlot(image);
+  if (!image.parentId && variations.isUploading(image.id)) throw new Error('Aguarde o envio das variações para arquivar o álbum.');
+  const photos = image.parentId ? [image] : imagesForCover(image.id);
+  const description = image.parentId
+    ? 'Esta foto sairá do álbum. O arquivo e seus dados ficarão guardados no Supabase para recuperação.'
+    : `A posição ${albumNumber(slot)} ficará livre. ${photos.length === 1 ? 'A capa ficará guardada' : `As ${photos.length} fotos ficarão guardadas`} no Supabase para recuperação.`;
+  return { description, paths: photos.map(photo => photo.storagePath) };
+}
+
+async function archivePhoto(image, paths) {
+  const slot = availableDeletionSlot(image);
+  const source = state.source;
+  deletingSlots.add(slot);
+  try {
+    await source.archiveImage(image.id, paths);
+    for (const photo of imagesForCover(image.id)) state.images.delete(photo.id);
+    if (state.albums.get(slot)?.id === image.id) {
+      state.albums.delete(slot);
+      metadataDrafts.delete(slot);
+    }
+    variations.afterDelete(image.id, null);
+    renderAlbum(slot);
+    return image.parentId ? 'Foto arquivada.' : 'Álbum arquivado.';
+  } catch (error) {
+    if (error.code === 'image_changed' || error.status === 404) {
+      await connectCatalog();
+      variations.refresh();
+      error.dismissViewer = true;
+    }
+    throw error;
   } finally {
-    replacing.delete(image.id);
-    updateDetailAction();
-    variations.refresh();
+    deletingSlots.delete(slot);
   }
-  if (detail.open && viewedImage?.id === image.id) {
-    detailFeedback.textContent = message;
-    detailFeedback.hidden = false;
-    feedbackTimer = setTimeout(clearDetailFeedback, failed ? 7000 : 3500);
-  } else if (!variations.notifyImage(image, message, failed)) {
-    reportSlot(message);
+}
+
+async function deletePhoto(image, storagePath) {
+  const source = state.source;
+  const slot = availableDeletionSlot(image);
+  const originalPaths = new Map(imagesForCover(image.id).map(photo => [photo.id, photo.storagePath]));
+  deletingSlots.add(slot);
+  try {
+    const result = await source.deleteImage({ image: { id: image.id, storagePath } });
+    return await applyDeletion(source, result, storagePath, originalPaths);
+  } catch (error) {
+    if (error.currentImage?.id === image.id) applyReplacement(image, error.currentImage);
+    throw error;
+  } finally {
+    deletingSlots.delete(slot);
   }
+}
+
+async function applyDeletion(source, result, storagePath, originalPaths) {
+  const { deletedId, promotedId, slot } = result;
+  state.images.delete(deletedId);
+  if (state.albums.get(slot)?.id === deletedId) state.albums.delete(slot);
+  if (result.cleanupPending) {
+    scheduleFileCleanup(source, getCatalogConfig().url, { id: deletedId, storagePath });
+  }
+
+  let promoted = null;
+  if (result.promotedImage) {
+    const saved = result.promotedImage;
+    promoted = state.images.get(saved.id) ?? saved;
+    // Promotion changes hierarchy. Preserve local edits that finished during deletion.
+    if (originalPaths.get(promoted.id) === promoted.storagePath) copyFileDetails(promoted, saved);
+    promoted.parentId = null;
+    promoted.slot = slot;
+    rememberImage(promoted);
+    for (const child of state.images.values()) {
+      if (child.parentId === deletedId) child.parentId = promoted.id;
+    }
+  } else if (promotedId) {
+    // The original promotion may itself have been deleted since the first request.
+    // Reconcile this slot with the live catalog before using a cached thumbnail.
+    try {
+      const rows = await source.listImages();
+      promoted = rows.find(row => row.slot === slot) ?? null;
+      for (const child of state.images.values()) {
+        if (child.parentId === deletedId) state.images.delete(child.id);
+      }
+      if (promoted) {
+        rememberImage(promoted);
+        for (const row of rows) if (row.parentId === promoted.id) rememberImage(row);
+      }
+    } catch {
+      void connectCatalog();
+    }
+  }
+  variations.afterDelete(deletedId, promoted);
+  renderAlbum(slot);
+  if (result.cleanupPending) return 'Foto removida do álbum. A exclusão do arquivo será tentada novamente.';
+  return promotedId && promoted?.id === promotedId
+    ? 'Capa apagada. A primeira variação assumiu o lugar dela.'
+    : 'Foto apagada.';
 }
 
 async function prepareSlotUpload(slot, file) {
@@ -551,6 +620,7 @@ async function connectCatalog() {
     for (const image of images) rememberImage(image);
     state.source = source;
     void importLocalFavorites(source, config.url);
+    void resumeFileCleanup(source, config.url);
   } catch (error) {
     state.error = error.message;
   } finally {
@@ -567,7 +637,6 @@ function showToast(message) {
   toastTimer = setTimeout(() => { toast.hidden = true; }, 3800);
 }
 
-detail.querySelector('[data-close]').addEventListener('click', () => detail.close());
 // Keep a picker attached to the cover the user tapped, even during a fling.
 for (const select of [authorSelect, categorySelect]) {
   const settleCaption = () => motion.jumpTo(Math.round(motion.getPosition()));
@@ -608,72 +677,6 @@ slotFile.addEventListener('change', () => {
   slotFile.value = '';
   if (slot && file) void prepareSlotUpload(slot, file);
 });
-replacementFile.addEventListener('click', () => {
-  clearDetailFeedback();
-  replacementTarget = viewedImage;
-  replacementFile.value = '';
-});
-replacementFile.addEventListener('change', () => {
-  const image = replacementTarget;
-  const file = replacementFile.files?.[0];
-  replacementTarget = null;
-  replacementFile.value = '';
-  if (image && file) void replacePhoto(image, file);
-});
-replacementFile.addEventListener('cancel', () => { replacementTarget = null; });
-deleteDetail.addEventListener('click', () => {
-  const image = viewedImage;
-  if (!image || !state.source || replacing.has(image.id)) return;
-  const root = image.parentId ? state.images.get(image.parentId) : image;
-  const affected = image.parentId ? [image] : imagesForCover(root.id);
-  const slot = albumNumber(root.slot);
-  const count = affected.length - 1;
-  byId('delete-title').textContent = image.parentId ? 'Apagar esta foto?' : `Liberar a posição ${slot}?`;
-  byId('delete-summary').textContent = image.parentId
-    ? `A foto “${image.title}” será removida do álbum ${slot}. A capa e as outras fotos serão preservadas.`
-    : count ? `A capa e ${count === 1 ? 'sua variação serão apagadas' : `suas ${count} variações serão apagadas`}. A posição ${slot} ficará vazia.`
-            : `A capa será apagada e a posição ${slot} ficará vazia.`;
-  deletionTarget = { image, root, affected, paths: affected.map(item => item.storagePath) };
-  deleteError.hidden = true;
-  deleteDialog.showModal();
-});
-deleteCancel.addEventListener('click', () => deleteDialog.close());
-deleteDialog.addEventListener('cancel', event => { if (deleteConfirm.disabled) event.preventDefault(); });
-deleteDialog.addEventListener('close', () => { if (!deleteDialog.open) deletionTarget = null; });
-deleteConfirm.addEventListener('click', async () => {
-  if (!deletionTarget || deleteConfirm.disabled) return;
-  const { image, root, affected, paths } = deletionTarget;
-  deleteConfirm.disabled = deleteCancel.disabled = true;
-  deleteConfirm.textContent = 'Apagando…';
-  deleteError.hidden = true;
-  try {
-    await state.source.deleteImage(image.id, paths);
-    deleteDialog.close();
-    detail.close();
-    for (const item of affected) state.images.delete(item.id);
-    if (!image.parentId) {
-      state.albums.delete(root.slot);
-      metadataDrafts.delete(root.slot);
-    }
-    renderAlbum(root.slot);
-    variations.refresh();
-    reportSlot(image.parentId ? 'Foto apagada.' : `Posição ${albumNumber(root.slot)} liberada.`);
-  } catch (error) {
-    if (error.code === 'image_changed' || error.status === 404) {
-      deleteDialog.close();
-      detail.close();
-      await connectCatalog();
-      variations.refresh();
-      reportSlot(error.message);
-    } else {
-      deleteError.textContent = error.message;
-      deleteError.hidden = false;
-    }
-  } finally {
-    deleteConfirm.disabled = deleteCancel.disabled = false;
-    deleteConfirm.textContent = 'Apagar';
-  }
-});
 byId('empty-action').addEventListener('click', connectCatalog);
 previousButton.addEventListener('click', () => motion.moveBy(-1));
 nextButton.addEventListener('click', () => motion.moveBy(1));
@@ -702,11 +705,4 @@ if (typeof ResizeObserver === 'function') {
     updateFlow(motion.getPosition());
   }).observe(viewport);
 }
-detail.addEventListener('close', () => {
-  if (detail.open) return;
-  viewedImage = null;
-  detailPhoto.removeAttribute('src');
-  clearDetailFeedback();
-});
-
 connectCatalog();

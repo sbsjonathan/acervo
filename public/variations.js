@@ -164,6 +164,33 @@ export function createVariations({
     refresh();
   }
 
+  function afterDelete(deletedId, promotedRoot) {
+    const remembered = selections.get(deletedId);
+    selections.delete(deletedId);
+    notices.delete(deletedId);
+    if (pickerParent?.id === deletedId) pickerParent = null;
+
+    if (promotedRoot) {
+      const survives = getImages(promotedRoot.id).some(image => image.id === remembered);
+      selections.set(promotedRoot.id, survives ? remembered : promotedRoot.id);
+    }
+    if (parent?.id === deletedId) {
+      parent = promotedRoot ?? null;
+      if (!parent && dialog.open) dialog.close();
+    }
+
+    // Keep the same position in the strip when the selected variation disappears.
+    for (const [rootId, imageId] of selections) {
+      if (imageId !== deletedId) continue;
+      const images = getImages(rootId);
+      const index = parent?.id === rootId ? [...strip.children].indexOf(thumbnails.get(deletedId)) : -1;
+      const next = images[Math.min(index < 0 ? 1 : index, images.length - 1)];
+      if (next) selections.set(rootId, next.id);
+      else selections.delete(rootId);
+    }
+    refresh();
+  }
+
   function move(direction) {
     if (!dialog.open || !selected) return;
     const images = getImages(parent.id);
@@ -261,5 +288,5 @@ export function createVariations({
     move(step);
   });
 
-  return { open, refresh, notifyImage };
+  return { open, refresh, notifyImage, afterDelete, isUploading: rootId => uploading.has(rootId) };
 }
