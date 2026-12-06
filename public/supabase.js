@@ -267,12 +267,17 @@ export function createCatalogConnection(config) {
         redirect: 'error',
       });
     } catch (cause) {
-      throw new Error('Não foi possível acessar o serviço do catálogo.', { cause });
+      const message = method === 'DELETE'
+        ? 'Não foi possível confirmar a exclusão. Confira a conexão e se o serviço de exclusão já está ativo.'
+        : 'Não foi possível acessar o serviço do catálogo.';
+      throw new Error(message, { cause });
     }
 
     const image = await response.json().catch(() => null);
     if (!response.ok || !image?.id) {
-      const error = new Error(image?.error || 'O serviço do catálogo não está disponível.');
+      const unsupported = method === 'DELETE' && response.status === 405;
+      const error = new Error(unsupported ? 'A exclusão ainda não está disponível neste acervo.'
+        : image?.error || 'O serviço do catálogo não está disponível.');
       error.status = response.status;
       error.code = image?.code;
       if (response.status === 409 && error.code === 'replacement_conflict' && image?.currentImage?.id === imageId && imageId) {
@@ -322,5 +327,10 @@ export function createCatalogConnection(config) {
     return saveImage('PUT', form, {}, replacement.id);
   }
 
-  return { listImages, uploadImage, updateImageMetadata, importFavorite, replaceImage };
+  async function deleteImage(id, expectedPaths) {
+    const body = JSON.stringify({ id: normalizeUuid(id), expectedPaths, supabaseUrl: url });
+    return saveImage('DELETE', body, { 'Content-Type': 'application/json' });
+  }
+
+  return { listImages, uploadImage, updateImageMetadata, importFavorite, replaceImage, deleteImage };
 }

@@ -22,7 +22,7 @@
     <symbol id="i-down" viewBox="0 0 24 24"><path d="m5.5 9.5 6.5 6.5 6.5-6.5"/></symbol>
     <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V4m-4 4 4-4 4 4M4 14v5a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-5"/></symbol>
     <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="15.5" cy="8.5" r="1.5"/><path d="m3 17 5-5 4.5 4.5L16 13l5 5"/></symbol>
-    <symbol id="i-replace" viewBox="0 0 24 24"><path d="M13 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5M3 16l5-5 3 3m10-6v4h-4m3.8-.4a5 5 0 1 0 .1 4.7"/><circle cx="10" cy="8" r="1"/></symbol>
+    <symbol id="i-replace" viewBox="0 0 24 24"><path d="M4 8h15m-4-4 4 4-4 4M20 16H5m4 4-4-4 4-4"/></symbol>
   </svg>
 
   <main class="shell main-content">
@@ -143,9 +143,26 @@
   <dialog class="dialog detail-dialog" id="detail-dialog" aria-label="Visualização da foto">
     <button class="icon-button detail-control detail-close" type="button" data-close aria-label="Fechar foto"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
     <img id="detail-image" alt="">
-    <button class="icon-button detail-control detail-replace" id="replace-detail" type="button" aria-label="Trocar foto"><svg aria-hidden="true"><use href="#i-replace"/></svg></button>
+    <div class="photo-actions" role="group" aria-label="Editar foto">
+      <label class="photo-action replace-action">
+        <svg aria-hidden="true"><use href="#i-replace"/></svg><span id="replace-detail">Substituir</span>
+        <input id="replacement-file" type="file" accept="image/*" aria-label="Substituir foto">
+      </label>
+      <button class="photo-action" id="delete-detail" type="button" aria-haspopup="dialog">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16m-11 0V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7"/></svg>Apagar
+      </button>
+    </div>
     <p class="detail-feedback" id="detail-feedback" role="status" aria-atomic="true" hidden></p>
-    <input id="replacement-file" type="file" accept="image/*" hidden>
+  </dialog>
+
+  <dialog class="dialog delete-dialog" id="delete-dialog" aria-labelledby="delete-title" aria-describedby="delete-summary">
+    <h2 id="delete-title">Apagar foto?</h2>
+    <p id="delete-summary"></p>
+    <p id="delete-error" role="alert" hidden></p>
+    <div class="author-dialog-actions">
+      <button type="button" class="button secondary" id="cancel-delete" autofocus>Cancelar</button>
+      <button type="button" class="button danger" id="confirm-delete">Apagar</button>
+    </div>
   </dialog>
 
   <div class="toast" id="toast" role="status" hidden></div>

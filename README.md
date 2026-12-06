@@ -19,7 +19,9 @@ Toque no texto pequeno da capa para escolher o autor e no título grande para es
 
 Deslize na horizontal para trocar de capa. Em uma capa com foto, deslize para cima ou toque na seta para abrir as variações. O **+** nessa janela permite escolher várias imagens do aparelho. Cada variação começa com o autor e a categoria da capa e pode ser editada individualmente. Deslize na vertical ou toque nas miniaturas para escolher uma imagem. A seta para baixo fecha a janela.
 
-Toque na capa ou na prévia de uma variação para abrir a foto em tela cheia. O ícone de troca no canto inferior direito abre a galeria do aparelho. A troca preserva a posição, o autor, a categoria, o coração e o vínculo com a capa.
+Toque na capa ou na prévia de uma variação para abrir a foto. **Substituir** abre a galeria do aparelho e preserva os dados da imagem. **Apagar** pede confirmação. Apagar uma capa libera sua posição e retira também as variações vinculadas. Apagar uma variação mantém a capa e as outras fotos. Como as demais edições do catálogo, a exclusão é compartilhada entre os visitantes.
+
+O banco arquiva os registros excluídos em `public.catalog_image_archive` e mantém os arquivos no Storage para recuperação pelo administrador. O campo `deleted_with` identifica a operação que agrupou a capa e suas variações.
 
 ## Teste local
 

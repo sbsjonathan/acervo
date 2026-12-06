@@ -382,9 +382,39 @@ async function updateMetadata(request, supabase) {
   return json(toImage(rows[0], supabase.url), 200);
 }
 
+async function deleteImage(request, supabase) {
+  if (!request.body || !/^application\/json(?:\s*;|$)/i.test(request.headers.get('Content-Type') || '')) {
+    return json({ error: 'Informe a foto que deseja apagar.' }, 400);
+  }
+  let id, expectedPaths;
+  try {
+    const body = await readRequestBody(request.body, MAX_REQUEST_BYTES, 'A seleção é muito extensa.');
+    const data = JSON.parse(await body.text());
+    if (supabaseOrigin(data.supabaseUrl) !== supabase.url) return json({ error: 'Projeto de destino incorreto.' }, 409);
+    ({ id } = normalizeImageTarget({ id: data.id }));
+    expectedPaths = data.expectedPaths;
+    if (!Array.isArray(expectedPaths) || !expectedPaths.length ||
+        !expectedPaths.every(path => typeof path === 'string' && path.length <= 200)) {
+      throw new Error('Seleção de fotos inválida.');
+    }
+  } catch {
+    return json({ error: 'Não foi possível identificar a foto que deseja apagar.' }, 400);
+  }
+  const result = await supabase.request('/rest/v1/rpc/archive_catalog_image', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ p_image_id: id, p_expected_paths: expectedPaths }),
+  }).catch(() => null);
+  if (result?.ok) return json({ id }, 200);
+  const error = await result?.json().catch(() => null);
+  if (error?.code === 'P0002') return missingImage();
+  if (error?.code === '40001') return json({ code: 'image_changed', error: 'O álbum mudou. Confira as fotos antes de apagar.' }, 409);
+  if (error?.code === '42501') return json({ error: 'Esta foto não está disponível para exclusão.' }, 403);
+  return json({ error: 'Não foi possível apagar a foto. Tente novamente.' }, 502);
+}
+
 export async function handleImageRequest(request, env) {
-  if (!['POST', 'PATCH', 'PUT'].includes(request.method)) {
-    return new Response(null, { status: 405, headers: { Allow: 'POST, PATCH, PUT' } });
+  if (!['POST', 'PATCH', 'PUT', 'DELETE'].includes(request.method)) {
+    return new Response(null, { status: 405, headers: { Allow: 'POST, PATCH, PUT, DELETE' } });
   }
 
   let supabase;
@@ -394,6 +424,7 @@ export async function handleImageRequest(request, env) {
     return json({ error: 'A conexão com o Supabase ainda precisa ser configurada no servidor.' }, 503);
   }
   if (request.method === 'PATCH') return updateMetadata(request, supabase);
+  if (request.method === 'DELETE') return deleteImage(request, supabase);
 
   if (Number(request.headers.get('Content-Length')) > MAX_REQUEST_BYTES) {
     return json({ error: 'A imagem precisa ter no máximo 10 MB.' }, 413);

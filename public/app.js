@@ -18,12 +18,18 @@ const slotFile = byId('slot-file');
 const replacementFile = byId('replacement-file');
 const detailPhoto = byId('detail-image');
 const replaceDetail = byId('replace-detail');
+const deleteDetail = byId('delete-detail');
+const deleteDialog = byId('delete-dialog');
+const deleteConfirm = byId('confirm-delete');
+const deleteCancel = byId('cancel-delete');
+const deleteError = byId('delete-error');
 const detailFeedback = byId('detail-feedback');
 let viewedImage = null;
 let feedbackTimer;
 const replacing = new Set();
 const replacementAttempts = new WeakMap();
 let replacementTarget = null;
+let deletionTarget = null;
 const slotAnnouncement = byId('slot-announcement');
 const busySlots = new Set();
 const gallery = byId('gallery');
@@ -370,8 +376,9 @@ function updateCover(cover, active) {
 
 function updateDetailAction() {
   const busy = replacing.has(viewedImage?.id);
-  replaceDetail.disabled = !viewedImage || busy;
-  replaceDetail.setAttribute('aria-busy', String(busy));
+  replacementFile.disabled = deleteDetail.disabled = !viewedImage || !state.source || busy;
+  replaceDetail.textContent = busy ? 'Salvando…' : 'Substituir';
+  replacementFile.setAttribute('aria-busy', String(busy));
 }
 
 function clearDetailFeedback() {
@@ -466,11 +473,9 @@ async function replacePhoto(image, file) {
     variations.refresh();
   }
   if (detail.open && viewedImage?.id === image.id) {
-    if (failed) {
-      detailFeedback.textContent = message;
-      detailFeedback.hidden = false;
-      feedbackTimer = setTimeout(clearDetailFeedback, 7000);
-    }
+    detailFeedback.textContent = message;
+    detailFeedback.hidden = false;
+    feedbackTimer = setTimeout(clearDetailFeedback, failed ? 7000 : 3500);
   } else if (!variations.notifyImage(image, message, failed)) {
     reportSlot(message);
   }
@@ -603,12 +608,10 @@ slotFile.addEventListener('change', () => {
   slotFile.value = '';
   if (slot && file) void prepareSlotUpload(slot, file);
 });
-replaceDetail.addEventListener('click', () => {
-  if (!detail.open || !viewedImage || replacing.has(viewedImage.id) || !state.source) return;
+replacementFile.addEventListener('click', () => {
   clearDetailFeedback();
   replacementTarget = viewedImage;
   replacementFile.value = '';
-  replacementFile.click();
 });
 replacementFile.addEventListener('change', () => {
   const image = replacementTarget;
@@ -618,6 +621,59 @@ replacementFile.addEventListener('change', () => {
   if (image && file) void replacePhoto(image, file);
 });
 replacementFile.addEventListener('cancel', () => { replacementTarget = null; });
+deleteDetail.addEventListener('click', () => {
+  const image = viewedImage;
+  if (!image || !state.source || replacing.has(image.id)) return;
+  const root = image.parentId ? state.images.get(image.parentId) : image;
+  const affected = image.parentId ? [image] : imagesForCover(root.id);
+  const slot = albumNumber(root.slot);
+  const count = affected.length - 1;
+  byId('delete-title').textContent = image.parentId ? 'Apagar esta foto?' : `Liberar a posição ${slot}?`;
+  byId('delete-summary').textContent = image.parentId
+    ? `A foto “${image.title}” será removida do álbum ${slot}. A capa e as outras fotos serão preservadas.`
+    : count ? `A capa e ${count === 1 ? 'sua variação serão apagadas' : `suas ${count} variações serão apagadas`}. A posição ${slot} ficará vazia.`
+            : `A capa será apagada e a posição ${slot} ficará vazia.`;
+  deletionTarget = { image, root, affected, paths: affected.map(item => item.storagePath) };
+  deleteError.hidden = true;
+  deleteDialog.showModal();
+});
+deleteCancel.addEventListener('click', () => deleteDialog.close());
+deleteDialog.addEventListener('cancel', event => { if (deleteConfirm.disabled) event.preventDefault(); });
+deleteDialog.addEventListener('close', () => { if (!deleteDialog.open) deletionTarget = null; });
+deleteConfirm.addEventListener('click', async () => {
+  if (!deletionTarget || deleteConfirm.disabled) return;
+  const { image, root, affected, paths } = deletionTarget;
+  deleteConfirm.disabled = deleteCancel.disabled = true;
+  deleteConfirm.textContent = 'Apagando…';
+  deleteError.hidden = true;
+  try {
+    await state.source.deleteImage(image.id, paths);
+    deleteDialog.close();
+    detail.close();
+    for (const item of affected) state.images.delete(item.id);
+    if (!image.parentId) {
+      state.albums.delete(root.slot);
+      metadataDrafts.delete(root.slot);
+    }
+    renderAlbum(root.slot);
+    variations.refresh();
+    reportSlot(image.parentId ? 'Foto apagada.' : `Posição ${albumNumber(root.slot)} liberada.`);
+  } catch (error) {
+    if (error.code === 'image_changed' || error.status === 404) {
+      deleteDialog.close();
+      detail.close();
+      await connectCatalog();
+      variations.refresh();
+      reportSlot(error.message);
+    } else {
+      deleteError.textContent = error.message;
+      deleteError.hidden = false;
+    }
+  } finally {
+    deleteConfirm.disabled = deleteCancel.disabled = false;
+    deleteConfirm.textContent = 'Apagar';
+  }
+});
 byId('empty-action').addEventListener('click', connectCatalog);
 previousButton.addEventListener('click', () => motion.moveBy(-1));
 nextButton.addEventListener('click', () => motion.moveBy(1));

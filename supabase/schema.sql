@@ -192,6 +192,48 @@ revoke all on function public.replace_catalog_image(uuid, text, text, integer, i
 grant execute on function public.replace_catalog_image(uuid, text, text, integer, integer, text, integer)
   to service_role;
 
+-- Keep originals for recovery while returning the numbered slot to the catalog.
+create table if not exists public.catalog_image_archive (
+  id uuid primary key,
+  deleted_with uuid not null,
+  deleted_at timestamptz not null default now(),
+  image jsonb not null
+);
+alter table public.catalog_image_archive enable row level security;
+revoke all on public.catalog_image_archive from public, anon, authenticated, service_role;
+
+create or replace function public.archive_catalog_image(p_image_id uuid, p_expected_paths text[])
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  target public.catalog_images;
+  actual_paths text[];
+begin
+  select * into target from public.catalog_images where id = p_image_id for update;
+  if not found then
+    -- A retry after a lost response must not touch a new occupant of the slot.
+    if exists (select 1 from public.catalog_image_archive where id = p_image_id) then return; end if;
+    raise exception using errcode = 'P0002', message = 'image_not_found';
+  end if;
+  if target.owner_id is not null or (target.slot is null and target.parent_id is null) then
+    raise exception using errcode = '42501', message = 'unmanaged_image';
+  end if;
+  -- The parent lock excludes new children. Lock existing ones before comparing
+  -- the exact file versions that appeared in the confirmation dialog.
+  perform id from public.catalog_images where parent_id = p_image_id order by id for update;
+  select array_agg(storage_path order by storage_path) into actual_paths
+    from public.catalog_images where id = p_image_id or parent_id = p_image_id;
+  if actual_paths is distinct from array(select path from unnest(p_expected_paths) as path order by path) then
+    raise exception using errcode = '40001', message = 'image_changed';
+  end if;
+  insert into public.catalog_image_archive (id, deleted_with, image)
+    select i.id, p_image_id, to_jsonb(i) - 'cover_id' from public.catalog_images as i
+      where i.id = p_image_id or i.parent_id = p_image_id;
+  delete from public.catalog_images where id = p_image_id;
+end;
+$$;
+revoke all on function public.archive_catalog_image(uuid, text[]) from public, anon, authenticated;
+grant execute on function public.archive_catalog_image(uuid, text[]) to service_role;
+
 notify pgrst, 'reload schema';
 
 commit;

@@ -389,7 +389,7 @@ svg:not(.symbols) { fill:none; stroke:currentColor; stroke-width:1.65; stroke-li
   overflow:hidden;
   background:#110f0f;
 }
-.detail-dialog[open] { display:grid; grid-template:minmax(0,1fr) / minmax(0,1fr); }
+.detail-dialog[open] { display:grid; grid-template:minmax(0,1fr) auto / minmax(0,1fr); }
 .detail-dialog::backdrop { background:#110f0f; }
 #detail-image { width:100%; height:100%; min-width:0; min-height:0; object-fit:contain; }
 .detail-control {
@@ -403,17 +403,33 @@ svg:not(.symbols) { fill:none; stroke:currentColor; stroke-width:1.65; stroke-li
 .detail-control:hover { background:#161313e8; }
 .detail-control:focus-visible { outline-color:#fff; box-shadow:0 0 0 5px #161313c0; }
 .detail-close { top:var(--detail-top); }
-.detail-replace {
-  bottom:var(--detail-bottom);
-  border:0;
-  background:radial-gradient(circle, #161313a6 14px, transparent 15px);
+.photo-actions {
+  display:flex; justify-content:center; gap:4px;
+  margin:8px auto 12px; padding:3px;
+  background:#24201e; border:1px solid #49413b; border-radius:30px;
 }
-.detail-replace:is(:hover, :focus-visible) { background:radial-gradient(circle, #161313df 15px, transparent 16px); }
-.detail-replace svg { width:1rem; height:1rem; }
+.photo-action {
+  display:inline-flex; align-items:center; gap:8px; justify-content:center;
+  min-height:44px; padding:0 16px; border:0; border-radius:24px;
+  background:transparent; color:#f4efe8; font:600 .875rem/1 var(--sans, sans-serif);
+  cursor:pointer;
+}
+.photo-action svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.65; stroke-linecap:round; stroke-linejoin:round; }
+.photo-action:is(:hover,:focus-within) { background:#38312d; }
+.photo-action:focus-visible, .replace-action:has(input:focus-visible) { outline:2px solid #f4efe8; outline-offset:1px; }
+.photo-action:disabled, .replace-action:has(input:disabled) { opacity:.55; cursor:wait; }
+.replace-action { position:relative; overflow:hidden; }
+.replace-action input { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:inherit; }
+.delete-dialog { width:min(380px, calc(100% - 32px)); }
+.delete-dialog h2 { margin:0; font:400 2rem/1.1 var(--serif); }
+.delete-dialog p { margin:12px 0 22px; line-height:1.45; }
+.delete-dialog .danger { background:#843c30; color:#fff; border-color:#b46f5d; }
+#delete-error { color:#edbaa9; }
 .detail-feedback {
   position:absolute;
-  bottom:var(--detail-bottom);
-  left:var(--detail-left);
+  bottom:calc(var(--detail-bottom) + 65px);
+  left:50%;
+  transform:translateX(-50%);
   width:max-content;
   max-width:min(400px, 100% - var(--detail-left) - var(--detail-right) - 56px);
   max-height:calc(3.75em + 16px);
